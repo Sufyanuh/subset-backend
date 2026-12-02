@@ -35,7 +35,10 @@ export const GetJobCategories = async (req, res) => {
     const categories = await JobCategory.find({}).sort({ position: 1 });
     return res
       .status(200)
-      .json({ message: "Job categories fetched successfully", data: categories });
+      .json({
+        message: "Job categories fetched successfully",
+        data: categories,
+      });
   } catch (error) {
     console.error("Error fetching job categories:", error);
     return res.status(500).json({ message: error.message, error });
@@ -74,13 +77,17 @@ export const UpdateJobCategory = async (req, res) => {
       name: name.trim(),
     });
     if (existing) {
-      return res.status(400).json({ message: "Another job category with this name already exists" });
+      return res
+        .status(400)
+        .json({
+          message: "Another job category with this name already exists",
+        });
     }
 
     const category = await JobCategory.findByIdAndUpdate(
       id,
       { name: name.trim() },
-      { new: true }
+      { new: true },
     );
 
     if (!category) {

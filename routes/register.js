@@ -47,9 +47,12 @@ import { spotlightRouter } from "./admin/spotlight.js";
 import { jobCategoryRouter } from "./admin/jobCategory.js";
 import { jobRouter } from "./admin/job.js";
 import { studioRouter } from "./admin/studioRoutes.js";
+import { adminStoriesRouter } from "./admin/stories.js";
+import { storiesCategoryRouter } from "./admin/storiesCategory.js";
 import { aiRouter } from "./admin/aiRoutes.js";
 import { dashboardRouter } from "./admin/dashboardRoutes.js";
 import { GetJobCategories } from "../controller/admin/jobCategory.js";
+import { GetStoryCategories } from "../controller/admin/storiesCategories.js";
 import {
   GetJobs,
   GetJobById,
@@ -65,6 +68,7 @@ import mentorRoutes from "./user/mentor.js";
 import notificationRoutes from "./user/notification.js";
 import { paymentRoutes } from "./user/payment.js";
 import { postRoutes } from "./user/post.js";
+import { userStoriesRouter } from "./user/stories.js";
 
 export function registerRoutes(app) {
   // Public endpoints
@@ -83,8 +87,10 @@ export function registerRoutes(app) {
   app.get("/api/categories", GetCategories);
   app.get("/api/spotlight", GetSpotlights);
   app.get("/api/job-categories", GetJobCategories);
+  app.get("/api/stories-categories", GetStoryCategories);
   app.get("/api/jobs/spotlight", getSpotlightJobs);
   app.get("/api/jobs", GetJobs);
+  app.use("/api/stories", userStoriesRouter);
   app.post("/api/jobs/submit", checkAuthToken, submitJobPost);
   app.put("/api/jobs/:id", checkAuthToken, UpdateUserJob);
   app.get("/api/jobs/:id", GetJobById);
@@ -150,6 +156,8 @@ export function registerRoutes(app) {
   app.use("/api/admin/job-category", checkAuthToken, jobCategoryRouter);
   app.use("/api/admin/job", checkAuthToken, jobRouter);
   app.use("/api/admin/studios", checkAuthToken, studioRouter);
+  app.use("/api/admin/stories", checkAuthToken, adminStoriesRouter);
+  app.use("/api/admin/stories-category", checkAuthToken, storiesCategoryRouter);
   app.use("/api/admin/ai", checkAuthToken, aiRouter);
   app.use("/api/admin/channel", checkAuthToken, channelRouter);
   app.use("/api/admin/subchannel", checkAuthToken, subChannelRoutes);
