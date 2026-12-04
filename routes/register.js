@@ -49,10 +49,12 @@ import { jobRouter } from "./admin/job.js";
 import { studioRouter } from "./admin/studioRoutes.js";
 import { adminStoriesRouter } from "./admin/stories.js";
 import { storiesCategoryRouter } from "./admin/storiesCategory.js";
+import { promotionalRouter } from "./admin/promotional.js";
 import { aiRouter } from "./admin/aiRoutes.js";
 import { dashboardRouter } from "./admin/dashboardRoutes.js";
 import { GetJobCategories } from "../controller/admin/jobCategory.js";
 import { GetStoryCategories } from "../controller/admin/storiesCategories.js";
+import { GetPublicPromotionals } from "../controller/admin/promotional.js";
 import {
   GetJobs,
   GetJobById,
@@ -88,6 +90,7 @@ export function registerRoutes(app) {
   app.get("/api/spotlight", GetSpotlights);
   app.get("/api/job-categories", GetJobCategories);
   app.get("/api/stories-categories", GetStoryCategories);
+  app.get("/api/promotional", GetPublicPromotionals);
   app.get("/api/jobs/spotlight", getSpotlightJobs);
   app.get("/api/jobs", GetJobs);
   app.use("/api/stories", userStoriesRouter);
@@ -158,6 +161,7 @@ export function registerRoutes(app) {
   app.use("/api/admin/studios", checkAuthToken, studioRouter);
   app.use("/api/admin/stories", checkAuthToken, adminStoriesRouter);
   app.use("/api/admin/stories-category", checkAuthToken, storiesCategoryRouter);
+  app.use("/api/admin/promotional", checkAuthToken, promotionalRouter);
   app.use("/api/admin/ai", checkAuthToken, aiRouter);
   app.use("/api/admin/channel", checkAuthToken, channelRouter);
   app.use("/api/admin/subchannel", checkAuthToken, subChannelRoutes);

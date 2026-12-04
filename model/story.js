@@ -180,6 +180,15 @@ const storiesSchema = new Schema(
       bio: { type: String, default: "" },
     },
 
+    // Credits (name, website link, social link)
+    credits: [
+      {
+        name: { type: String, trim: true, default: "" },
+        website: { type: String, trim: true, default: "" },
+        social: { type: String, trim: true, default: "" },
+      },
+    ],
+
     // Modular layout-based sections (Unlimited)
     sections: {
       type: [sectionSchema],

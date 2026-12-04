@@ -46,6 +46,7 @@ export const CreateStory = async (req, res) => {
       tags,
       authorType,
       guestAuthor,
+      credits,
       sections,
       status,
       isFeatured,
@@ -75,7 +76,11 @@ export const CreateStory = async (req, res) => {
       slug: finalSlug,
       subtitle: subtitle?.trim() || "",
       coverImage: {
+        mediaType: coverImage?.mediaType || "image",
+        sourceType: coverImage?.sourceType || "upload",
+        discover: coverImage?.discover || null,
         url: coverImage?.url || "",
+        thumbnail: coverImage?.thumbnail || "",
         alt: coverImage?.alt || "",
         caption: coverImage?.caption || "",
       },
@@ -89,6 +94,15 @@ export const CreateStory = async (req, res) => {
         avatar: guestAuthor?.avatar || "",
         bio: guestAuthor?.bio || "",
       },
+      credits: Array.isArray(credits)
+        ? credits
+            .map((c) => ({
+              name: String(c?.name || "").trim(),
+              website: String(c?.website || "").trim(),
+              social: String(c?.social || "").trim(),
+            }))
+            .filter((c) => c.name || c.website || c.social)
+        : [],
       sections: Array.isArray(sections) ? sections : [],
       status: status || "draft",
       isFeatured: Boolean(isFeatured),
@@ -229,6 +243,7 @@ export const UpdateStory = async (req, res) => {
       tags,
       authorType,
       guestAuthor,
+      credits,
       sections,
       status,
       isFeatured,
@@ -250,9 +265,13 @@ export const UpdateStory = async (req, res) => {
     if (subtitle !== undefined) story.subtitle = subtitle?.trim() || "";
     if (coverImage) {
       story.coverImage = {
-        url: coverImage.url || story.coverImage.url || "",
-        alt: coverImage.alt || story.coverImage.alt || "",
-        caption: coverImage.caption || story.coverImage.caption || "",
+        mediaType: coverImage.mediaType || story.coverImage?.mediaType || "image",
+        sourceType: coverImage.sourceType || story.coverImage?.sourceType || "upload",
+        discover: coverImage.discover !== undefined ? coverImage.discover : story.coverImage?.discover || null,
+        url: coverImage.url !== undefined ? coverImage.url : story.coverImage?.url || "",
+        thumbnail: coverImage.thumbnail !== undefined ? coverImage.thumbnail : story.coverImage?.thumbnail || "",
+        alt: coverImage.alt !== undefined ? coverImage.alt : story.coverImage?.alt || "",
+        caption: coverImage.caption !== undefined ? coverImage.caption : story.coverImage?.caption || "",
       };
     }
     if (readTime !== undefined) story.readTime = readTime;
@@ -269,6 +288,15 @@ export const UpdateStory = async (req, res) => {
         avatar: guestAuthor.avatar !== undefined ? guestAuthor.avatar : story.guestAuthor.avatar,
         bio: guestAuthor.bio !== undefined ? guestAuthor.bio : story.guestAuthor.bio,
       };
+    }
+    if (credits !== undefined && Array.isArray(credits)) {
+      story.credits = credits
+        .map((c) => ({
+          name: String(c?.name || "").trim(),
+          website: String(c?.website || "").trim(),
+          social: String(c?.social || "").trim(),
+        }))
+        .filter((c) => c.name || c.website || c.social);
     }
     if (sections !== undefined && Array.isArray(sections)) {
       story.sections = sections;
