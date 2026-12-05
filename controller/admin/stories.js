@@ -258,7 +258,8 @@ export const UpdateStory = async (req, res) => {
       story.title = title.trim();
     }
 
-    if (slug && slug.trim() && slug !== story.slug) {
+    // Lock slug once story is published to preserve SEO & shared links
+    if (story.status !== "published" && slug && slug.trim() && slug !== story.slug) {
       story.slug = await generateUniqueSlug(slug, story._id);
     }
 

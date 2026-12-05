@@ -55,6 +55,7 @@ import { dashboardRouter } from "./admin/dashboardRoutes.js";
 import { GetJobCategories } from "../controller/admin/jobCategory.js";
 import { GetStoryCategories } from "../controller/admin/storiesCategories.js";
 import { GetPublicPromotionals } from "../controller/admin/promotional.js";
+import { getSitemapData } from "../controller/user/sitemap.js";
 import {
   GetJobs,
   GetJobById,
@@ -91,6 +92,7 @@ export function registerRoutes(app) {
   app.get("/api/job-categories", GetJobCategories);
   app.get("/api/stories-categories", GetStoryCategories);
   app.get("/api/promotional", GetPublicPromotionals);
+  app.get("/api/sitemap-data", getSitemapData);
   app.get("/api/jobs/spotlight", getSpotlightJobs);
   app.get("/api/jobs", GetJobs);
   app.use("/api/stories", userStoriesRouter);
