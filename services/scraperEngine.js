@@ -40,7 +40,7 @@ class ScraperEngine {
    * @returns {Promise<object>} Scraping results
    */
   async scrapeStudio(studioOrId, options = {}) {
-    const { forceAiDiscovery = false } = options;
+    const { forceAiDiscovery = false, signal = null } = options;
 
     let studio =
       typeof studioOrId === "string"
@@ -69,16 +69,18 @@ class ScraperEngine {
     }
 
     if (!isValidUrl) {
-      logger.warn(
-        `Studio '${studio.name}' has invalid careers URL '${studio.careersUrl}'. Deleting studio from database.`,
-      );
-      await Studio.findByIdAndDelete(studio._id);
+      const invalidMsg = `Invalid careers URL (${studio.careersUrl}). Please update the studio URL.`;
+      logger.warn(`Studio '${studio.name}' has invalid careers URL '${studio.careersUrl}'. Flagging for review.`);
+      studio.scrapingConfig.status = "failed";
+      studio.scrapingConfig.lastError = invalidMsg;
+      studio.scrapingConfig.lastScrapedAt = new Date();
+      studio.scrapeStatus = "failed_needs_review";
+      await studio.save();
       return {
         success: false,
-        deleted: true,
         studioId: studio._id,
         studioName: studio.name,
-        message: `Studio deleted due to invalid careers URL (${studio.careersUrl})`,
+        message: invalidMsg,
         error: "Invalid URL",
       };
     }
@@ -89,9 +91,34 @@ class ScraperEngine {
 
       let rawJobs = [];
       let usedMethod = "cached_selectors";
+      let confirmedNoOpenings = false;
+
+      // Auto-detect known ATS directly from URL before fetching HTML (handles newly supported ATS like Workday)
+      if (
+        !studio.atsType ||
+        studio.atsType === "custom" ||
+        studio.atsType === "unknown" ||
+        !studio.atsIdentifier
+      ) {
+        const urlDetected = atsDetector.detectAts(studio.careersUrl);
+        if (
+          urlDetected.atsType &&
+          urlDetected.atsType !== "custom" &&
+          urlDetected.atsType !== "unknown" &&
+          urlDetected.atsIdentifier
+        ) {
+          logger.info(
+            `Auto-detected ${urlDetected.atsType} from URL for studio: ${studio.name}`,
+          );
+          studio.atsType = urlDetected.atsType;
+          studio.atsIdentifier = urlDetected.atsIdentifier;
+          studio.scrapingConfig.status = "discovered";
+          await studio.save();
+        }
+      }
 
       // -----------------------------------------------------------------
-      // PATH A: KNOWN ATS (Greenhouse, Lever, Ashby)
+      // PATH A: KNOWN ATS (Greenhouse, Lever, Ashby, Workday)
       // -----------------------------------------------------------------
       if (
         studio.atsType &&
@@ -105,6 +132,9 @@ class ScraperEngine {
           studio.atsIdentifier,
           studio,
         );
+        if (rawJobs.length === 0) {
+          confirmedNoOpenings = true;
+        }
       } else {
         // ---------------------------------------------------------------
         // PATH B: CUSTOM CAREER PAGE (CHEERIO + CACHED SELECTORS)
@@ -116,6 +146,7 @@ class ScraperEngine {
           html = await this.fetchHtml(
             studio.careersUrl,
             studio.scrapingConfig?.requiresPuppeteer,
+            signal,
           );
         } catch (fetchErr) {
           fetchStatus = fetchErr.response?.status || 500;
@@ -142,18 +173,19 @@ class ScraperEngine {
             };
           }
           if (fetchStatus === 404) {
-            const notFoundMsg = `Careers URL (${studio.careersUrl}) returned 404 Not Found. Studio deleted.`;
-            logger.warn(
-              `Studio '${studio.name}' returned 404 Not Found. Deleting studio from database.`,
-            );
-            await Studio.findByIdAndDelete(studio._id);
+            const notFoundMsg = `Careers URL (${studio.careersUrl}) returned 404 Not Found. Flagged for review (not deleted).`;
+            logger.warn(`Studio '${studio.name}' returned 404 Not Found. Preserving studio and flagging for review.`);
+            studio.scrapingConfig.status = "failed";
+            studio.scrapingConfig.lastError = notFoundMsg;
+            studio.scrapingConfig.lastScrapedAt = new Date();
+            await studio.save();
             return {
               success: false,
-              deleted: true,
               studioId: studio._id,
               studioName: studio.name,
               message: notFoundMsg,
               error: notFoundMsg,
+              status: 404,
             };
           }
           throw fetchErr;
@@ -224,7 +256,7 @@ class ScraperEngine {
               logger.info(
                 `Page appears to be SPA for ${studio.name}. Fetching via Puppeteer...`,
               );
-              html = await this.fetchWithPuppeteer(studio.careersUrl);
+              html = await this.fetchWithPuppeteer(studio.careersUrl, signal);
               studio.scrapingConfig.requiresPuppeteer = true;
 
               // Check if Puppeteer got a captcha / anti-bot block
@@ -289,6 +321,7 @@ class ScraperEngine {
                 try {
                   const puppeteerHtml = await this.fetchWithPuppeteer(
                     studio.careersUrl,
+                    signal,
                   );
                   const puppeteerBlock = this.checkAntiBotProtection(
                     puppeteerHtml,
@@ -334,9 +367,9 @@ class ScraperEngine {
                   logger.info(
                     `No active openings found by AI for: ${studio.name}`,
                   );
-                  studio.scrapingConfig.lastError =
-                    "No active job vacancies were found on this career page.";
-                  studio.scrapingConfig.status = "unsupported";
+                  confirmedNoOpenings = true;
+                  studio.scrapingConfig.lastError = "";
+                  studio.scrapingConfig.status = "active";
                 } else {
                   studio.scrapingConfig.lastError =
                     discoveryRes.error ||
@@ -347,6 +380,36 @@ class ScraperEngine {
             }
           }
         }
+      }
+
+      // If studio is confirmed to have 0 open vacancies right now (ATS returned [] or AI confirmed no openings),
+      // treat as a clean successful check so scheduler doesn't backoff or re-run AI discovery unnecessarily.
+      if (rawJobs.length === 0 && confirmedNoOpenings) {
+        studio.scrapingConfig.lastScrapedAt = new Date();
+        studio.scrapingConfig.lastScrapedJobCount = 0;
+        studio.scrapingConfig.lastError = "";
+        studio.scrapingConfig.status = "active";
+        await studio.save();
+
+        // Increment missedScrapeCount on any still-open scraped jobs for this studio
+        const archivedCount = await this.handleStaleJobs(studio._id, []);
+
+        return {
+          success: true,
+          noOpenings: true,
+          studioId: studio._id,
+          studioName: studio.name,
+          message: "No active job vacancies currently listed on this career page.",
+          method: usedMethod,
+          stats: {
+            rawFound: 0,
+            matchedCategory: 0,
+            savedToDb: 0,
+            skipped: 0,
+            archived: archivedCount,
+            durationMs: Date.now() - startTime,
+          },
+        };
       }
 
       // Check if 0 jobs were extracted and fail clearly
@@ -376,11 +439,11 @@ class ScraperEngine {
       }
 
       // -----------------------------------------------------------------
-      // CATEGORY FILTERING & DEDUPLICATION PERSISTENCE
+      // CATEGORY FILTERING, DEDUPLICATION-FIRST PERSISTENCE & STALE ARCHIVAL
       // (Scraped jobs are saved with status="scraped" — separate from manual submissions)
       // -----------------------------------------------------------------
-      const { savedCount, matchedCount, skippedCount } =
-        await this.filterAndSaveJobs(rawJobs, studio);
+      const { savedCount, matchedCount, skippedCount, archivedCount } =
+        await this.filterAndSaveJobs(rawJobs, studio, signal);
 
       // Update studio scraping metadata
       studio.scrapingConfig.lastScrapedAt = new Date();
@@ -396,6 +459,7 @@ class ScraperEngine {
         matchedCategory: matchedCount,
         savedToDb: savedCount,
         skipped: skippedCount,
+        archived: archivedCount,
         method: usedMethod,
       });
 
@@ -409,32 +473,14 @@ class ScraperEngine {
           matchedCategory: matchedCount,
           savedToDb: savedCount,
           skipped: skippedCount,
+          archived: archivedCount,
           durationMs,
         },
       };
     } catch (error) {
-      if (
-        error.response?.status === 404 ||
-        error.code === "ERR_INVALID_URL" ||
-        error.message?.includes("Invalid URL") ||
-        error.message?.includes("404")
-      ) {
-        logger.warn(
-          `Deleting studio '${studio.name}' due to 404/invalid URL: ${error.message}`,
-        );
-        await Studio.findByIdAndDelete(studio._id);
-        return {
-          success: false,
-          deleted: true,
-          studioId: studio._id,
-          studioName: studio.name,
-          message: `Studio deleted: ${error.message}`,
-          error: error.message,
-        };
-      }
-
       studio.scrapingConfig.lastScrapedAt = new Date();
       studio.scrapingConfig.lastError = error.message;
+      studio.scrapingConfig.status = "failed";
       await studio.save();
 
       logger.error(`Scraping failed for studio: ${studio.name}`, error);
@@ -443,6 +489,7 @@ class ScraperEngine {
         studioId: studio._id,
         studioName: studio.name,
         error: error.message,
+        status: error.response?.status,
       };
     }
   }
@@ -515,25 +562,31 @@ class ScraperEngine {
   }
 
   /**
-   * Fetch webpage HTML using standard Axios or Puppeteer
+   * Fetch webpage HTML using standard Axios or Puppeteer (with AbortSignal support)
    */
-  async fetchHtml(url, requiresPuppeteer = false) {
+  async fetchHtml(url, requiresPuppeteer = false, signal = null) {
+    if (signal?.aborted) {
+      throw new Error("Scrape aborted due to timeout");
+    }
     if (requiresPuppeteer) {
-      return this.fetchWithPuppeteer(url);
+      return this.fetchWithPuppeteer(url, signal);
     }
 
     try {
-      const response = await this.http.get(url);
+      const response = await this.http.get(url, signal ? { signal } : {});
       return typeof response.data === "string"
         ? response.data
         : JSON.stringify(response.data);
     } catch (error) {
       // If 403/block or network issue, fallback to Puppeteer if possible
-      if (error.response?.status === 403 || error.code === "ECONNRESET") {
+      if (
+        !signal?.aborted &&
+        (error.response?.status === 403 || error.code === "ECONNRESET")
+      ) {
         logger.warn(
           `Cheerio fetch blocked (${error.message}). Falling back to Puppeteer...`,
         );
-        return this.fetchWithPuppeteer(url);
+        return this.fetchWithPuppeteer(url, signal);
       }
       throw error;
     }
@@ -568,8 +621,19 @@ class ScraperEngine {
   /**
    * Headless Puppeteer fetch for JavaScript rendered pages (SPAs)
    */
-  async fetchWithPuppeteer(url) {
+  async fetchWithPuppeteer(url, signal = null) {
+    if (signal?.aborted) {
+      throw new Error("Scrape aborted due to timeout");
+    }
     let browser = null;
+    const onAbort = () => {
+      if (browser) {
+        browser.close().catch(() => {});
+      }
+    };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
     try {
       const execPath = this.getBrowserExecutablePath();
       const launchOptions = {
@@ -594,6 +658,10 @@ class ScraperEngine {
           headless: true,
           args: ["--no-sandbox", "--disable-setuid-sandbox"],
         });
+      }
+
+      if (signal?.aborted) {
+        throw new Error("Scrape aborted due to timeout");
       }
 
       const page = await browser.newPage();
@@ -622,6 +690,9 @@ class ScraperEngine {
       const content = await page.content();
       return content;
     } finally {
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
       if (browser) {
         await browser.close().catch(() => {});
       }
@@ -1005,9 +1076,9 @@ class ScraperEngine {
    * Filter jobs matching existing JobCategories and persist with deduplication.
    * Scraped jobs land in "scraped" status (separate from manual "pending" submissions).
    */
-  async filterAndSaveJobs(rawJobs, studio) {
+  async filterAndSaveJobs(rawJobs, studio, signal = null) {
     if (!rawJobs || rawJobs.length === 0) {
-      return { savedCount: 0, matchedCount: 0, skippedCount: 0 };
+      return { savedCount: 0, matchedCount: 0, skippedCount: 0, archivedCount: 0 };
     }
 
     // 1. Fetch active categories from database
@@ -1024,6 +1095,8 @@ class ScraperEngine {
     let matchedCount = 0;
     let savedCount = 0;
     let skippedCount = 0;
+    const seenJobIds = [];
+    const now = new Date();
 
     // Cutoff age: skip old jobs if posted date exceeds maxJobAgeDays (default 30 days)
     const maxJobAgeDays =
@@ -1032,6 +1105,10 @@ class ScraperEngine {
         : 30;
 
     for (const jobItem of rawJobs) {
+      if (signal?.aborted) {
+        throw new Error("Scrape aborted due to timeout");
+      }
+
       if (!jobItem.jobTitle) {
         skippedCount++;
         continue;
@@ -1039,9 +1116,6 @@ class ScraperEngine {
 
       // ---------------------------------------------------------------
       // TITLE KEYWORD GATE — Drop jobs with no creative/design signal
-      // in the title. This prevents engineering, ops, finance, legal,
-      // sales etc. jobs from ever reaching the database.
-      // Keywords are derived from DB categories — admin-driven, no code change needed.
       // ---------------------------------------------------------------
       if (!this.isTitleCreative(jobItem.jobTitle, creativeKeywords)) {
         logger.info(
@@ -1051,7 +1125,59 @@ class ScraperEngine {
         continue;
       }
 
-      // Deep Enrichment: If job overview or salary is missing, fetch the individual detail page
+      // ---------------------------------------------------------------
+      // BASELINE DEDUPLICATION FIRST (Before Deep Enrichment!)
+      // Prevents wasted HTTP/Puppeteer detail fetches for already-saved jobs.
+      // ---------------------------------------------------------------
+      const cleanTitle = (jobItem.jobTitle || "").trim();
+      const escapedTitle = cleanTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+      const query = jobItem.applicationLink
+        ? {
+            $or: [
+              { applicationLink: jobItem.applicationLink },
+              {
+                $or: [{ studio: studio._id }, { companyName: studio.name }],
+                jobTitle: { $regex: new RegExp(`^${escapedTitle}$`, "i") },
+              },
+            ],
+          }
+        : {
+            $or: [{ studio: studio._id }, { companyName: studio.name }],
+            jobTitle: { $regex: new RegExp(`^${escapedTitle}$`, "i") },
+          };
+
+      const existingJob = await Job.findOne(query);
+
+      if (existingJob) {
+        seenJobIds.push(existingJob._id);
+        const visualAssets =
+          Array.isArray(jobItem.visualAssets) && jobItem.visualAssets.length > 0
+            ? jobItem.visualAssets
+            : studio.visualAssets || [];
+
+        const updates = {
+          lastSeenAt: now,
+          missedScrapeCount: 0,
+        };
+        if (
+          (!existingJob.visualAssets || existingJob.visualAssets.length === 0) &&
+          visualAssets.length > 0
+        ) {
+          updates.visualAssets = visualAssets;
+        }
+        if (!existingJob.location && (jobItem.location || studio.location)) {
+          updates.location = jobItem.location || studio.location;
+        }
+        await Job.updateOne({ _id: existingJob._id }, { $set: updates });
+        logger.info(
+          `[Baseline Match] Job "${cleanTitle}" at ${studio.name} already in DB (status: ${existingJob.status}). Skipped re-enrichment.`,
+        );
+        skippedCount++;
+        continue;
+      }
+
+      // Deep Enrichment: Only fetch individual detail page for genuinely NEW jobs
       if (
         jobItem.applicationLink &&
         jobItem.applicationLink.startsWith("http") &&
@@ -1101,20 +1227,12 @@ class ScraperEngine {
         }
       }
 
-      // 2. Match with JobCategory
-      // Only assign categories that actually match — no random fallback.
-      // Unmatched-but-creative jobs are saved without a category for admin to classify.
+      // Match with JobCategory
       const matchedCats = this.matchJobCategories(jobItem, categories);
       const primaryCatId = matchedCats[0]?._id || null;
       const catIds = matchedCats.map((c) => c._id);
 
       matchedCount++;
-
-      // 3. Baseline Deduplication:
-      // Check existing database records as baseline to ensure jobs already saved
-      // are not re-scraped or overwritten.
-      const cleanTitle = (jobItem.jobTitle || "").trim();
-      const escapedTitle = cleanTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
       // Combine job specific visual assets or fallback to studio visual assets
       const visualAssets =
@@ -1138,61 +1256,65 @@ class ScraperEngine {
         overview: atsDetector.cleanOverview(jobItem.overview || ""),
         visualAssets,
         postedAt: jobItem.postedAt ? new Date(jobItem.postedAt) : null,
+        lastSeenAt: now,
+        missedScrapeCount: 0,
         instagram: studio.instagram || "",
         linkedin: studio.linkedin || "",
         companySize: studio.companySize || "",
       };
 
-      const query = jobItem.applicationLink
-        ? {
-            $or: [
-              { applicationLink: jobItem.applicationLink },
-              {
-                $or: [{ studio: studio._id }, { companyName: studio.name }],
-                jobTitle: { $regex: new RegExp(`^${escapedTitle}$`, "i") },
-              },
-            ],
-          }
-        : {
-            $or: [{ studio: studio._id }, { companyName: studio.name }],
-            jobTitle: { $regex: new RegExp(`^${escapedTitle}$`, "i") },
-          };
-
-      // Check if job already exists in our database baseline
-      const existingJob = await Job.findOne(query);
-
-      if (existingJob) {
-        // Job already exists in the baseline database!
-        // Do not re-scrape, re-insert, or overwrite admin edits/status.
-        const updates = {};
-        if (
-          (!existingJob.visualAssets || existingJob.visualAssets.length === 0) &&
-          visualAssets.length > 0
-        ) {
-          updates.visualAssets = visualAssets;
-        }
-        if (!existingJob.location && jobData.location) {
-          updates.location = jobData.location;
-        }
-        if (Object.keys(updates).length > 0) {
-          await Job.updateOne({ _id: existingJob._id }, { $set: updates });
-        }
-        logger.info(
-          `[Baseline Match] Job "${cleanTitle}" at ${studio.name} already in DB (status: ${existingJob.status}). Skipped re-scraping.`,
-        );
-        skippedCount++;
-        continue;
-      }
-
-      // Genuinely new job found — save to baseline with status="scraped" (separate from manual "pending")
-      await Job.create({
+      // Genuinely new job found — save to baseline with status="scraped"
+      const createdJob = await Job.create({
         ...jobData,
         status: "scraped",
       });
+      seenJobIds.push(createdJob._id);
       savedCount++;
     }
 
-    return { savedCount, matchedCount, skippedCount };
+    // Auto-archive stale jobs that disappeared from this studio's career page for 2 consecutive scrapes
+    const archivedCount = await this.handleStaleJobs(studio._id, seenJobIds);
+
+    return { savedCount, matchedCount, skippedCount, archivedCount };
+  }
+
+  /**
+   * Track jobs from this studio that were NOT seen in the current successful scrape.
+   * After 2 consecutive misses, auto-archive them so dead apply links don't stay live.
+   */
+  async handleStaleJobs(studioId, seenJobIds = []) {
+    try {
+      const unseenFilter = {
+        studio: studioId,
+        status: { $in: ["scraped", "active"] },
+        ...(seenJobIds.length > 0 ? { _id: { $nin: seenJobIds } } : {}),
+      };
+
+      // Increment missedScrapeCount for all currently unseen jobs
+      await Job.updateMany(unseenFilter, { $inc: { missedScrapeCount: 1 } });
+
+      // Auto-archive any unseen jobs that have missed 2 or more consecutive scrapes
+      const archiveRes = await Job.updateMany(
+        {
+          ...unseenFilter,
+          missedScrapeCount: { $gte: 2 },
+        },
+        {
+          $set: { status: "archived" },
+        },
+      );
+
+      if (archiveRes.modifiedCount > 0) {
+        logger.info(
+          `[Stale Job Cleanup] Auto-archived ${archiveRes.modifiedCount} expired job(s) for studio ${studioId}`,
+        );
+      }
+
+      return archiveRes.modifiedCount || 0;
+    } catch (err) {
+      logger.warn(`[Stale Job Cleanup] Error archiving stale jobs: ${err.message}`);
+      return 0;
+    }
   }
 
   /**

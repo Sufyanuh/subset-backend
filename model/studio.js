@@ -179,7 +179,7 @@ const studioSchema = new Schema(
     },
     atsType: {
       type: String,
-      enum: ["greenhouse", "lever", "ashby", "custom", "unknown"],
+      enum: ["greenhouse", "lever", "ashby", "workday", "custom", "unknown"],
       default: "unknown",
       index: true,
     },

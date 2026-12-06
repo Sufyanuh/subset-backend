@@ -54,6 +54,15 @@ class AtsDetector {
       return { atsType: "ashby", atsIdentifier: ashbyUrlMatch[1] };
     }
 
+    // Workday: https://{tenant}.{wdN}.myworkdayjobs.com/{optional-locale}/{site}
+    const workdayParsed = this.parseWorkdayUrl(url);
+    if (workdayParsed) {
+      return {
+        atsType: "workday",
+        atsIdentifier: `${workdayParsed.tenant}|${workdayParsed.host}|${workdayParsed.site}`,
+      };
+    }
+
     // 2. Check HTML content for embedded iframes or scripts
     // ----------------------------------------------------
     if (html && typeof html === "string") {
@@ -81,6 +90,20 @@ class AtsDetector {
       if (ashbyEmbedMatch && ashbyEmbedMatch[1]) {
         return { atsType: "ashby", atsIdentifier: ashbyEmbedMatch[1] };
       }
+
+      // Workday embed link
+      const wdEmbedMatch = html.match(
+        /https?:\/\/[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com\/[^\s"'<>]+/i
+      );
+      if (wdEmbedMatch && wdEmbedMatch[0]) {
+        const parsedWd = this.parseWorkdayUrl(wdEmbedMatch[0]);
+        if (parsedWd) {
+          return {
+            atsType: "workday",
+            atsIdentifier: `${parsedWd.tenant}|${parsedWd.host}|${parsedWd.site}`,
+          };
+        }
+      }
     }
 
     return { atsType: "custom", atsIdentifier: "" };
@@ -105,8 +128,150 @@ class AtsDetector {
         return this.fetchLeverJobs(atsIdentifier, studio);
       case "ashby":
         return this.fetchAshbyJobs(atsIdentifier, studio);
+      case "workday":
+        return this.fetchWorkdayJobs(atsIdentifier, studio);
       default:
         return [];
+    }
+  }
+
+  /**
+   * Parse a Workday careers URL into { tenant, host, locale, site }
+   * Example: https://vfc.wd5.myworkdayjobs.com/en-US/vans_careers?jobFamilyGroup=...
+   */
+  parseWorkdayUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl.trim());
+      const host = u.hostname.toLowerCase();
+      if (!host.includes("myworkdayjobs.com")) return null;
+
+      const tenant = host.split(".")[0];
+      const segments = u.pathname.split("/").filter(Boolean);
+      if (!tenant || segments.length === 0) return null;
+
+      // Optional locale segment like en-US, fr-FR, etc.
+      const isLocale = /^[a-z]{2}(-[a-z]{2})?$/i.test(segments[0]);
+      const locale = isLocale ? segments[0] : "en-US";
+      const site = isLocale ? segments[1] : segments[0];
+      if (!site || site === "wday") return null;
+
+      return { tenant, host, locale, site };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Parse Workday relative date strings like "Posted Today", "Posted Yesterday", "Posted 17 Days Ago"
+   */
+  parseWorkdayPostedDate(postedOn = "") {
+    if (!postedOn || typeof postedOn !== "string") return null;
+    const lower = postedOn.toLowerCase();
+    const now = Date.now();
+    if (lower.includes("today")) return new Date(now);
+    if (lower.includes("yesterday")) return new Date(now - 24 * 60 * 60 * 1000);
+    const daysMatch = lower.match(/(\d+)\+?\s*day/);
+    if (daysMatch) {
+      const days = parseInt(daysMatch[1], 10);
+      if (!Number.isNaN(days)) {
+        return new Date(now - days * 24 * 60 * 60 * 1000);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Workday Public CXS Jobs API (Zero Puppeteer, Zero AI Cost)
+   * Endpoint: POST https://{host}/wday/cxs/{tenant}/{site}/jobs
+   */
+  async fetchWorkdayJobs(atsIdentifier, studio = {}) {
+    try {
+      const [tenant, host, site] = String(atsIdentifier).split("|");
+      if (!tenant || !host || !site) return [];
+
+      // Extract locale & query facet filters (e.g., jobFamilyGroup, locations, searchText) from studio.careersUrl
+      let locale = "en-US";
+      const appliedFacets = {};
+      let searchText = "";
+      if (studio.careersUrl) {
+        try {
+          const parsed = new URL(studio.careersUrl);
+          const wd = this.parseWorkdayUrl(studio.careersUrl);
+          if (wd?.locale) locale = wd.locale;
+
+          for (const [key, value] of parsed.searchParams.entries()) {
+            if (!value) continue;
+            if (key === "q" || key === "searchText") {
+              searchText = value;
+            } else {
+              if (!appliedFacets[key]) appliedFacets[key] = [];
+              if (!appliedFacets[key].includes(value)) {
+                appliedFacets[key].push(value);
+              }
+            }
+          }
+        } catch {
+          // Ignore invalid URL
+        }
+      }
+
+      const apiUrl = `https://${host}/wday/cxs/${encodeURIComponent(tenant)}/${encodeURIComponent(site)}/jobs`;
+      const headers = {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        Origin: `https://${host}`,
+        Referer: studio.careersUrl || `https://${host}/${locale}/${site}`,
+      };
+
+      const limit = 20;
+      const maxJobs = 100;
+      let offset = 0;
+      let total = Infinity;
+      const allPostings = [];
+
+      while (offset < total && allPostings.length < maxJobs) {
+        const res = await this.http.post(
+          apiUrl,
+          { appliedFacets, limit, offset, searchText },
+          { headers }
+        );
+        const data = res.data || {};
+        const postings = Array.isArray(data.jobPostings) ? data.jobPostings : [];
+        if (typeof data.total === "number") total = data.total;
+        if (postings.length === 0) break;
+
+        allPostings.push(...postings);
+        offset += postings.length;
+        if (postings.length < limit) break;
+      }
+
+      return allPostings.map((item) => {
+        const location = item.locationsText || "";
+        const externalPath = item.externalPath || "";
+        const applicationLink = externalPath
+          ? `https://${host}/${locale}/${site}${externalPath.startsWith("/") ? "" : "/"}${externalPath}`
+          : studio.careersUrl || "";
+
+        return {
+          jobTitle: item.title?.trim() || "Open Role",
+          companyName: studio.name || tenant,
+          website: studio.website || studio.careersUrl || "",
+          applicationLink,
+          location,
+          workplaceType: this.inferWorkplaceType(location, item.title || ""),
+          contractType: "Full-time",
+          department: "",
+          overview: "",
+          postedAt: this.parseWorkdayPostedDate(item.postedOn),
+          source: "workday",
+          sourceId: String(item.bulletFields?.[0] || externalPath || ""),
+        };
+      });
+    } catch (error) {
+      logger.error(`Failed to fetch Workday jobs for ${atsIdentifier}:`, error.message);
+      return [];
     }
   }
 

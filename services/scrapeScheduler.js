@@ -82,9 +82,9 @@ class ScrapeScheduler {
             // Apply per-domain politeness
             await this.applyDomainPoliteness(studio, domainCooldownMs);
 
-            // Execute scrape with hard 3-minute timeout
+            // Execute scrape with hard 3-minute timeout + AbortController (kills zombie Puppeteer/HTTP)
             const scrapeResult = await this.executeWithTimeout(
-              () => scraperEngine.scrapeStudio(studio),
+              (signal) => scraperEngine.scrapeStudio(studio, { signal }),
               180000 // 3 minutes
             );
 
@@ -93,7 +93,9 @@ class ScrapeScheduler {
               successCount += 1;
             } else {
               const errMsg = scrapeResult?.error || scrapeResult?.message || "Unknown scrape error";
-              await this.handleFailure(studio, new Error(errMsg));
+              const scrapeErr = new Error(errMsg);
+              if (scrapeResult?.status) scrapeErr.status = scrapeResult.status;
+              await this.handleFailure(studio, scrapeErr);
               failedCount += 1;
             }
           } catch (err) {
@@ -212,15 +214,24 @@ class ScrapeScheduler {
   }
 
   /**
-   * Wraps an async function in a hard timeout
+   * Wraps an async function in a hard timeout with AbortController cleanup
    */
   async executeWithTimeout(asyncFn, timeoutMs) {
-    return Promise.race([
-      asyncFn(),
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error(`Scrape timed out after ${timeoutMs / 1000}s`)), timeoutMs)
-      ),
-    ]);
+    const controller = new AbortController();
+    let timer = null;
+    try {
+      return await Promise.race([
+        asyncFn(controller.signal),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new Error(`Scrape timed out after ${timeoutMs / 1000}s`));
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   /**

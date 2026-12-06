@@ -113,6 +113,15 @@ const jobSchema = new Schema(
       default: null,
       index: true,
     },
+    lastSeenAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    missedScrapeCount: {
+      type: Number,
+      default: 0,
+    },
     status: {
       type: String,
       enum: ["active", "pending", "scraped", "rejected", "draft", "archived", "closed"],

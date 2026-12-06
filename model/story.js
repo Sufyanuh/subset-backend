@@ -82,6 +82,21 @@ const sectionSchema = new Schema(
       type: contentItemSchema,
       default: null,
     },
+    // Optional column width percentages for 'left-right' split (left + right <= 100)
+    splitRatio: {
+      left: {
+        type: Number,
+        min: 10,
+        max: 90,
+        default: 50,
+      },
+      right: {
+        type: Number,
+        min: 10,
+        max: 90,
+        default: 50,
+      },
+    },
   },
   { _id: true }
 );
