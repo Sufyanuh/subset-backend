@@ -1,6 +1,7 @@
 import { Boards } from "../../model/boards.js";
 import { User } from "../../model/user.js";
 import { Job } from "../../model/job.js";
+import { Stories } from "../../model/story.js";
 import { verifyToken } from "../../services/generateJwt.js";
 import mongoose from "mongoose";
 import Post from "../../model/post.js";
@@ -43,6 +44,7 @@ export const getUserByUserName = async (req, res) => {
       requesterId && requesterId.toString() === user._id.toString();
 
     let jobs = [];
+    let savedStories = [];
     if (isOwner) {
       jobs = await Job.find({
         $or: [
@@ -58,6 +60,19 @@ export const getUserByUserName = async (req, res) => {
         .populate("savedByUsers", "fullName username email avatar title")
         .populate("postedBy", "fullName username email avatar title")
         .sort({ createdAt: -1 });
+
+      savedStories = await Stories.find({
+        status: "published",
+        $or: [
+          { _id: { $in: user.savedStories || [] } },
+          { savedByUsers: user._id },
+        ],
+      })
+        .select("-sections")
+        .populate("categories", "name position")
+        .populate("coverImage.discover", "title image thumbnail type sourceType")
+        .sort({ publishedAt: -1, createdAt: -1 })
+        .lean();
     }
 
     const updatedUser = { ...user.toObject() };
@@ -65,7 +80,10 @@ export const getUserByUserName = async (req, res) => {
     delete updatedUser.password;
     res
       .status(200)
-      .json({ message: "User Found", data: { ...updatedUser, boards, jobs } });
+      .json({
+        message: "User Found",
+        data: { ...updatedUser, boards, jobs, savedStories },
+      });
   } catch (errors) {
     console.error("Error fetching user:", errors);
     res.status(500).json({ message: errors.message, errors });

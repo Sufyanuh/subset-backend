@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { Stories } from "../../model/story.js";
+import { User } from "../../model/user.js";
 
 /**
  * 👁️ Live Preview Endpoint (For Admin real-time preview of draft/unpublished stories)
@@ -141,6 +142,49 @@ export const getStoryBySlug = async (req, res) => {
     console.error("Error fetching story by slug:", error);
     return res.status(500).json({
       message: "Failed to fetch story.",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * 🔖 Toggle Save / Unsave Story for logged-in user
+ */
+export const toggleSavedStory = async (req, res) => {
+  try {
+    const { storyId } = req.params;
+    const userId = req.user?._id || req.user?.id;
+
+    if (!userId) {
+      return res.status(401).json({ message: "Please login to save stories." });
+    }
+
+    if (!mongoose.isValidObjectId(storyId)) {
+      return res.status(400).json({ message: "Invalid story ID." });
+    }
+
+    const story = await Stories.findById(storyId);
+    if (!story) {
+      return res.status(404).json({ message: "Story not found." });
+    }
+
+    const isAlreadySaved = story.savedByUsers?.some(
+      (id) => (id?._id || id)?.toString() === userId.toString()
+    );
+
+    if (isAlreadySaved) {
+      await Stories.findByIdAndUpdate(storyId, { $pull: { savedByUsers: userId } });
+      await User.findByIdAndUpdate(userId, { $pull: { savedStories: storyId } });
+      return res.status(200).json({ saved: false, message: "Story removed from saved" });
+    }
+
+    await Stories.findByIdAndUpdate(storyId, { $addToSet: { savedByUsers: userId } });
+    await User.findByIdAndUpdate(userId, { $addToSet: { savedStories: storyId } });
+    return res.status(200).json({ saved: true, message: "Story saved to your profile" });
+  } catch (error) {
+    console.error("Error toggling saved story:", error);
+    return res.status(500).json({
+      message: "Failed to update saved story.",
       error: error.message,
     });
   }

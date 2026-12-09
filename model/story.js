@@ -256,6 +256,12 @@ const storiesSchema = new Schema(
       type: Number,
       default: 0,
     },
+    savedByUsers: [
+      {
+        type: Schema.Types.ObjectId,
+        ref: "user",
+      },
+    ],
   },
   {
     timestamps: true,

@@ -159,6 +159,12 @@ const userSchema = new Schema(
         ref: "job",
       },
     ],
+    savedStories: [
+      {
+        type: Schema.Types.ObjectId,
+        ref: "stories",
+      },
+    ],
     pinnedConversations: {
       type: [String],
       default: [],
