@@ -226,20 +226,56 @@ class AtsDetector {
       };
 
       const limit = 20;
-      const maxJobs = 100;
+      const maxJobs = 300;
       let offset = 0;
       let total = Infinity;
       const allPostings = [];
 
       while (offset < total && allPostings.length < maxJobs) {
-        const res = await this.http.post(
-          apiUrl,
-          { appliedFacets, limit, offset, searchText },
-          { headers }
-        );
+        if (offset > 0) {
+          // Polite delay between pages to avoid Workday 429 rate limits
+          await new Promise((r) => setTimeout(r, 500));
+        }
+
+        let res;
+        try {
+          res = await this.http.post(
+            apiUrl,
+            { appliedFacets, limit, offset, searchText },
+            { headers }
+          );
+        } catch (pageErr) {
+          if (pageErr.response?.status === 429) {
+            // Back off 2.5s and retry this page once
+            await new Promise((r) => setTimeout(r, 2500));
+            try {
+              res = await this.http.post(
+                apiUrl,
+                { appliedFacets, limit, offset, searchText },
+                { headers }
+              );
+            } catch {
+              logger.warn(
+                `Workday rate-limited (429) at offset ${offset} for ${atsIdentifier}. Returning ${allPostings.length} jobs collected so far.`
+              );
+              break;
+            }
+          } else if (allPostings.length > 0) {
+            logger.warn(
+              `Workday pagination error at offset ${offset} (${pageErr.message}). Returning ${allPostings.length} jobs collected so far.`
+            );
+            break;
+          } else {
+            throw pageErr;
+          }
+        }
+
         const data = res.data || {};
         const postings = Array.isArray(data.jobPostings) ? data.jobPostings : [];
-        if (typeof data.total === "number") total = data.total;
+        // Workday CXS only returns the real total on offset=0 (subsequent pages return total: 0)
+        if (typeof data.total === "number" && data.total > 0) {
+          total = data.total;
+        }
         if (postings.length === 0) break;
 
         allPostings.push(...postings);
