@@ -709,7 +709,9 @@ class ScraperEngine {
 
     const $ = cheerio.load(html);
     const jobs = [];
-    const baseUrl = studio.careersUrl || studio.website || "";
+    const pageUrl = studio.careersUrl || studio.website || "";
+    const baseTagHref = ($("base[href]").first().attr("href") || "").trim();
+    const baseUrl = baseTagHref ? this.resolveUrl(baseTagHref, pageUrl) : pageUrl;
 
     const {
       jobContainer,
@@ -1363,12 +1365,22 @@ class ScraperEngine {
   }
 
   /**
-   * Helper: Resolve relative URL against base URL
+   * Helper: Resolve relative URL against base URL and collapse duplicated
+   * consecutive path segments (e.g. /jobs/results/jobs/results/ -> /jobs/results/)
    */
   resolveUrl(href, base) {
     if (!href) return "";
     try {
-      return new URL(href, base).href;
+      const resolved = new URL(href, base);
+      // Collapse any immediately repeated path segment group (length 1..3), e.g. /jobs/results/jobs/results/
+      const cleanPath = resolved.pathname.replace(
+        /(\/[^/]+(?:\/[^/]+){0,2})\1+(?=\/|$)/gi,
+        "$1",
+      );
+      if (cleanPath !== resolved.pathname) {
+        resolved.pathname = cleanPath;
+      }
+      return resolved.href;
     } catch {
       return href;
     }

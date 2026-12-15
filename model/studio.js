@@ -206,7 +206,7 @@ const studioSchema = new Schema(
     scrapingFrequency: {
       type: String,
       enum: ["daily", "three_days", "3days", "weekly", "two_weeks", "biweekly", "monthly"],
-      default: "weekly",
+      default: "three_days",
       index: true,
     },
     nextScrapeAt: {

@@ -239,7 +239,7 @@ class ScrapeScheduler {
    */
   async handleSuccess(studio) {
     const now = new Date();
-    const frequency = studio.scrapingFrequency || "weekly";
+    const frequency = studio.scrapingFrequency || "three_days";
     const nextScrapeAt = this.calculateNextScrapeDate(frequency, now);
 
     studio.lastScrapedAt = now;
@@ -336,7 +336,7 @@ class ScrapeScheduler {
    * Calculates next scrape date with +-15 mins random jitter to prevent collisions
    */
   calculateNextScrapeDate(frequency, baseDate = new Date()) {
-    let intervalMs = 7 * 24 * 60 * 60 * 1000; // default weekly
+    let intervalMs = 3 * 24 * 60 * 60 * 1000; // default every 3 days
 
     if (frequency === "daily") {
       intervalMs = 24 * 60 * 60 * 1000; // 1 day

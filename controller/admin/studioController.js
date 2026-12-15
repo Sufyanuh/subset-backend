@@ -217,7 +217,7 @@ export const createStudio = async (req, res) => {
       );
     } else {
       studio.nextScrapeAt = scrapeScheduler.calculateNextScrapeDate(
-        studio.scrapingFrequency || "weekly",
+        studio.scrapingFrequency || "three_days",
         new Date()
       );
     }
