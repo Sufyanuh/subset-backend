@@ -5,8 +5,9 @@ import { Stories } from "../../model/story.js";
 import { User } from "../../model/user.js";
 
 const PREVIEW_LIMIT_SECONDS = 45;
-const PREVIEW_BUFFER_SECONDS = 3; // small buffer for audio headers / VBR variance
-const FALLBACK_PREVIEW_BYTES = 1200 * 1024; // ~1.2 MB (~45-60s at 160-192kbps)
+const PREVIEW_BUFFER_SECONDS = 15; // VBR safety headroom so playback never cuts off before 45.0s
+const PREVIEW_HEADER_OVERHEAD_BYTES = 512 * 1024; // headroom for ID3 tags / metadata / cover art at start of file
+const FALLBACK_PREVIEW_BYTES = 2 * 1024 * 1024; // ~2 MB fallback if duration metadata is missing
 const MAX_STREAM_CHUNK_BYTES = 1024 * 1024; // Max 1 MB per HTTP response (prevents full-file single-GET download)
 
 const ALLOWED_AUDIO_HOSTS = [
@@ -404,16 +405,18 @@ export const streamStoryAudio = async (req, res) => {
       return res.status(502).json({ message: "Unable to read audio stream metadata." });
     }
 
-    // Calculate hard byte cap for non-paid users
+    // Calculate hard byte cap for non-paid users (with ID3 + VBR headroom so playback never cuts off before 45.0s)
     let maxAllowedBytes = totalSize;
     if (!isPaid) {
       const durationSec = parseDurationToSeconds(story.storyAudio.duration);
       if (durationSec > 0) {
         const bytesPerSec = totalSize / durationSec;
-        const previewBytes = Math.ceil(
-          bytesPerSec * (PREVIEW_LIMIT_SECONDS + PREVIEW_BUFFER_SECONDS)
-        );
-        maxAllowedBytes = Math.min(totalSize, Math.max(previewBytes, 64 * 1024));
+        const previewBytes =
+          PREVIEW_HEADER_OVERHEAD_BYTES +
+          Math.ceil(
+            bytesPerSec * (PREVIEW_LIMIT_SECONDS + PREVIEW_BUFFER_SECONDS) * 1.2
+          );
+        maxAllowedBytes = Math.min(totalSize, Math.max(previewBytes, 256 * 1024));
       } else {
         maxAllowedBytes = Math.min(totalSize, FALLBACK_PREVIEW_BYTES);
       }
