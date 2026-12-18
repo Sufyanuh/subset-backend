@@ -41,8 +41,10 @@ export const CreateStory = async (req, res) => {
       slug,
       subtitle,
       coverImage,
+      storyAudio,
       readTime,
       categories,
+      storyType,
       tags,
       authorType,
       guestAuthor,
@@ -85,7 +87,12 @@ export const CreateStory = async (req, res) => {
         caption: coverImage?.caption || "",
       },
       readTime: readTime || "3 min read",
+      storyAudio: {
+        url: storyAudio?.url || "",
+        duration: storyAudio?.duration || "",
+      },
       categories: Array.isArray(categories) ? categories : [categories],
+      storyType: storyType || null,
       tags: Array.isArray(tags) ? tags.map((t) => String(t).trim()).filter(Boolean) : [],
       author: authorId,
       authorType: authorType || "Admin",
@@ -167,6 +174,7 @@ export const GetStories = async (req, res) => {
       Stories.find(filter)
         .select("-sections") // Exclude heavy sections array in listing for fast response
         .populate("categories", "name position")
+      .populate("storyType", "name position")
         .populate("author", "fullName username avatar")
         .sort(sort)
         .skip(skip)
@@ -201,6 +209,7 @@ export const GetStoryById = async (req, res) => {
 
     const story = await Stories.findById(id)
       .populate("categories", "name position")
+      .populate("storyType", "name position")
       .populate("author", "fullName username avatar")
       .populate("sections.content.image.discover", "title image thumbnail type source tags")
       .populate("sections.leftContent.image.discover", "title image thumbnail type source tags")
@@ -238,8 +247,10 @@ export const UpdateStory = async (req, res) => {
       slug,
       subtitle,
       coverImage,
+      storyAudio,
       readTime,
       categories,
+      storyType,
       tags,
       authorType,
       guestAuthor,
@@ -276,8 +287,17 @@ export const UpdateStory = async (req, res) => {
       };
     }
     if (readTime !== undefined) story.readTime = readTime;
+    if (storyAudio !== undefined) {
+      story.storyAudio = {
+        url: storyAudio?.url || "",
+        duration: storyAudio?.duration || "",
+      };
+    }
     if (categories) {
       story.categories = Array.isArray(categories) ? categories : [categories];
+    }
+    if (storyType !== undefined) {
+      story.storyType = storyType || null;
     }
     if (tags) {
       story.tags = Array.isArray(tags) ? tags.map((t) => String(t).trim()).filter(Boolean) : [];

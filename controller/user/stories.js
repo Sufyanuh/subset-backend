@@ -19,6 +19,7 @@ export const getStoryPreview = async (req, res) => {
 
     const story = await Stories.findOne(query)
       .populate("categories", "name position")
+      .populate("storyType", "name position")
       .populate("author", "fullName username avatar bio")
       .populate("coverImage.discover", "title image thumbnail type sourceType source tags")
       .populate("sections.content.image.discover", "title image thumbnail type sourceType source tags")
@@ -84,6 +85,7 @@ export const getPublicStories = async (req, res) => {
       Stories.find(filter)
         .select("-sections")
         .populate("categories", "name position")
+      .populate("storyType", "name position")
         .populate("author", "fullName username avatar")
         .sort({ isFeatured: -1, publishedAt: -1, createdAt: -1 })
         .skip(skip)
@@ -124,6 +126,7 @@ export const getStoryBySlug = async (req, res) => {
       { new: true }
     )
       .populate("categories", "name position")
+      .populate("storyType", "name position")
       .populate("author", "fullName username avatar bio")
       .populate("coverImage.discover", "title image thumbnail type sourceType source tags")
       .populate("sections.content.image.discover", "title image thumbnail type sourceType source tags")

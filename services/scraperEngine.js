@@ -974,36 +974,105 @@ class ScraperEngine {
   }
 
   /**
-   * Minimal base signals — used as fallback when the DB has no categories yet.
-   * Broad enough to catch the most common creative roles without being exhaustive.
-   * The real source of truth is the JobCategories collection in the DB.
+   * Core visual / design / creative title signals (matched with strict word boundaries).
    */
   static CREATIVE_BASE_SIGNALS = [
     "design",
     "designer",
     "creative",
-    "art",
+    "art director",
+    "art direction",
+    "artist",
     "visual",
     "motion",
     "animation",
     "animator",
-    "brand",
-    "copy",
-    "content",
-    "photo",
-    "illustrat",
+    "brand designer",
+    "brand design",
+    "brand identity",
+    "brand strategist",
+    "brand strategy",
+    "creative strategist",
+    "creative strategy",
+    "design strategy",
+    "design strategist",
+    "copywriter",
+    "copywriting",
+    "photographer",
+    "photography",
+    "illustrator",
+    "illustration",
     "3d",
+    "2d",
     "cgi",
     "vfx",
     "ux",
     "ui",
+    "ui/ux",
+    "ux/ui",
     "typography",
-    "video",
+    "typographer",
+    "type designer",
+    "videographer",
+    "video editor",
     "film",
-    "strategy",
-    "strategist",
+    "filmmaker",
     "editorial",
+    "packaging",
+    "graphic",
+    "graphics",
+    "spatial",
+    "industrial designer",
+    "interior designer",
+    "fashion designer",
+    "apparel designer",
+    "footwear designer",
+    "creative producer",
+    "creative technologist",
+    "creative director",
+    "design director",
   ];
+
+  /**
+   * Overly broad DB category names that are fine for tagging creative jobs,
+   * but should NOT alone let non-creative business/engineering/analytics roles pass the title gate.
+   */
+  static OVERLY_BROAD_GATE_CATEGORIES = new Set([
+    "strategy",
+    "marketing",
+    "leadership",
+    "in-house",
+    "retail",
+    "ai",
+    "social",
+    "health & wellness",
+    "content",
+    "production",
+    "360",
+    "display",
+    "multi-channel",
+    "omnichannel",
+    "emerging technology",
+    "merchandising",
+    "campaigns",
+    "advertising",
+    "publishing",
+    "presentation",
+    "in-store",
+    "identity",
+    "front-end development",
+    "architecture",
+  ]);
+
+  /**
+   * Hard exclusion patterns for non-creative roles (data science, engineering, sales, finance, legal, HR, ops).
+   * A job matching these is dropped UNLESS its title also contains an explicit core design/creative signal.
+   */
+  static NON_CREATIVE_EXCLUSION_REGEX =
+    /\b(data\s+scien\w*|marketing\s+science|science\s+partner|research\s+scientist|machine\s+learning|ml\s+engineer|software\s+engineer|backend\s+engineer|systems?\s+engineer|platform\s+engineer|devops|site\s+reliability|sre|security\s+engineer|qa\s+engineer|solutions?\s+architect|cloud\s+architect|data\s+analyst|data\s+engineer|analytics\s+engineer|business\s+analyst|sales|account\s+executive|account\s+manager|business\s+development|partner\s+enablement|partnerships?|revenue|customer\s+success|customer\s+support|technical\s+support|finance|financial|accountant|accounting|tax|audit|payroll|treasury|equity|investor\s+relations|procurement|legal|counsel|attorney|paralegal|compliance|privacy|policy|risk\s+manager|recruiter|recruiting|talent\s+acquisition|human\s+resources|\bhr\b|people\s+ops|people\s+partner|facilities|office\s+manager|executive\s+assistant|operations\s+lead|operations\s+manager|supply\s+chain|logistics|warehouse|inventory|admin)\b/i;
+
+  static EXPLICIT_DESIGN_OVERRIDE_REGEX =
+    /\b(design|designer|designers|creative|art\s+director|illustrator|illustration|motion|animator|animation|copywriter|photographer|videographer|typographer|ux|ui|3d\s+artist|vfx|cgi|graphic)\b/i;
 
   /**
    * Synonym map: DB category name (lowercase) → list of title aliases.
@@ -1011,7 +1080,7 @@ class ScraperEngine {
    * This is the ONLY place aliases need to be maintained.
    */
   static CATEGORY_ALIASES = {
-    copywriting: ["copywriter", "copy write", "content writer", "writer"],
+    copywriting: ["copywriter", "copy write", "content writer"],
     "graphic design": ["graphic designer", "visual designer"],
     "motion design": ["motion designer", "motion graphics", "animator"],
     "art direction": ["art director"],
@@ -1026,33 +1095,29 @@ class ScraperEngine {
       "interaction designer",
     ],
     "brand strategy": ["brand strategist"],
-    strategy: ["strategist"],
+    "creative strategy": ["creative strategist"],
+    "design strategy": ["design strategist"],
     typography: ["typographer", "type designer"],
     "3d": ["3d artist", "3d designer", "3d generalist"],
     "video editing": ["video editor"],
-    editorial: ["editor"],
+    editorial: ["editorial designer", "editorial director"],
   };
 
   /**
-   * Build a flat keyword list from DB categories + their aliases.
-   * Automatically incorporates any new category an admin adds to the DB.
-   * Falls back to CREATIVE_BASE_SIGNALS when categories array is empty.
-   *
-   * @param {Array} categories - Lean JobCategory documents from DB
-   * @returns {string[]} Lowercase keyword list
+   * Build a flat keyword list from DB categories + their aliases,
+   * excluding overly broad business categories from the title gate.
    */
   static buildCreativeKeywords(categories = []) {
-    // Always start with the broad base signals
     const keywords = new Set(ScraperEngine.CREATIVE_BASE_SIGNALS);
 
     for (const cat of categories) {
       if (!cat.name) continue;
-      const nameLower = cat.name.toLowerCase();
+      const nameLower = cat.name.toLowerCase().trim();
 
-      // Category name itself is a keyword
-      keywords.add(nameLower);
+      if (!ScraperEngine.OVERLY_BROAD_GATE_CATEGORIES.has(nameLower)) {
+        keywords.add(nameLower);
+      }
 
-      // Add all known aliases for this category
       const aliases = ScraperEngine.CATEGORY_ALIASES[nameLower] || [];
       for (const alias of aliases) keywords.add(alias);
     }
@@ -1061,17 +1126,25 @@ class ScraperEngine {
   }
 
   /**
-   * Returns true if the job title contains at least one keyword from
-   * the dynamically built list (DB categories + aliases + base signals).
-   *
-   * @param {string} title
-   * @param {string[]} keywords - Output of buildCreativeKeywords()
-   * @returns {boolean}
+   * Strict word-boundary creative title check with hard non-creative exclusion blocklist.
    */
   isTitleCreative(title, keywords) {
     if (!title || !keywords || keywords.length === 0) return false;
-    const lower = title.toLowerCase();
-    return keywords.some((kw) => lower.includes(kw));
+    const clean = String(title).trim();
+
+    // 1. Hard-reject non-creative business/tech/analytics roles unless title explicitly names a core design role
+    if (
+      ScraperEngine.NON_CREATIVE_EXCLUSION_REGEX.test(clean) &&
+      !ScraperEngine.EXPLICIT_DESIGN_OVERRIDE_REGEX.test(clean)
+    ) {
+      return false;
+    }
+
+    // 2. Match creative keywords strictly on word boundaries (prevents "art" matching "Partner" or "ui" matching "Equity")
+    return keywords.some((kw) => {
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, "i").test(clean);
+    });
   }
 
   /**
@@ -1320,48 +1393,58 @@ class ScraperEngine {
   }
 
   /**
-   * Smart category matching: checks job title, department, and overview against category names
+   * Smart category matching: checks job title, department, and overview using word boundaries
+   * so short category names (AI, UI, UX, 2D, 3D, CG) never false-match inside unrelated words.
    */
   matchJobCategories(job, categories) {
     if (!categories || categories.length === 0) return [];
 
-    const titleLower = (job.jobTitle || "").toLowerCase();
-    const deptLower = (job.department || "").toLowerCase();
-    const overviewLower = (job.overview || "").toLowerCase();
+    const titleText = String(job.jobTitle || "");
+    const deptText = String(job.department || "");
+    const overviewText = String(job.overview || "");
 
-    // Aliases are now the single static source of truth on the class itself.
     const CATEGORY_ALIASES = ScraperEngine.CATEGORY_ALIASES;
+    const hasWord = (haystack, term) => {
+      if (!haystack || !term) return false;
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, "i").test(
+        haystack,
+      );
+    };
 
-    const matches = [];
+    const titleMatches = [];
+    const secondaryMatches = [];
 
     for (const cat of categories) {
       if (!cat.name) continue;
-      const catNameLower = cat.name.toLowerCase();
+      const catNameLower = cat.name.toLowerCase().trim();
       const aliases = CATEGORY_ALIASES[catNameLower] || [];
       const searchTerms = [catNameLower, ...aliases];
 
-      // Check title first (highest precision)
-      if (searchTerms.some((term) => titleLower.includes(term))) {
-        matches.push(cat);
+      // 1. Title match (highest precision)
+      if (searchTerms.some((term) => hasWord(titleText, term))) {
+        titleMatches.push(cat);
         continue;
       }
 
-      // Check department next
-      if (deptLower && searchTerms.some((term) => deptLower.includes(term))) {
-        matches.push(cat);
+      // 2. Department match
+      if (deptText && searchTerms.some((term) => hasWord(deptText, term))) {
+        secondaryMatches.push(cat);
         continue;
       }
 
-      // Check overview
+      // 3. Overview match (skip overly broad categories in overview to prevent false tags like "AI workspace")
       if (
-        overviewLower &&
-        searchTerms.some((term) => overviewLower.includes(term))
+        overviewText &&
+        !ScraperEngine.OVERLY_BROAD_GATE_CATEGORIES.has(catNameLower) &&
+        searchTerms.some((term) => hasWord(overviewText, term))
       ) {
-        matches.push(cat);
+        secondaryMatches.push(cat);
       }
     }
 
-    return matches;
+    // Prefer title matches first, cap secondary tags to keep categories crisp & relevant
+    return [...titleMatches, ...secondaryMatches].slice(0, 4);
   }
 
   /**

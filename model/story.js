@@ -10,7 +10,7 @@ const contentItemSchema = new Schema(
   {
     type: {
       type: String,
-      enum: ["text", "image"],
+      enum: ["text", "image", "audio"],
       required: true,
       default: "text",
     },
@@ -40,6 +40,21 @@ const contentItemSchema = new Schema(
         default: "",
       },
       alt: {
+        type: String,
+        default: "",
+      },
+    },
+    // If type === 'audio'
+    audio: {
+      url: {
+        type: String,
+        default: "",
+      },
+      title: {
+        type: String,
+        default: "",
+      },
+      caption: {
         type: String,
         default: "",
       },
@@ -162,6 +177,18 @@ const storiesSchema = new Schema(
       default: "3 min read",
     },
 
+    // Optional dedicated Story Audio ("Listen to this story")
+    storyAudio: {
+      url: {
+        type: String,
+        default: "",
+      },
+      duration: {
+        type: String,
+        default: "",
+      },
+    },
+
     // Categories (Multiple categories from the categories collection)
     categories: [
       {
@@ -170,6 +197,13 @@ const storiesSchema = new Schema(
         required: true,
       },
     ],
+
+    // Story Type (Linked by ID from storiesTypes collection)
+    storyType: {
+      type: Schema.Types.ObjectId,
+      ref: "storiesTypes",
+      default: null,
+    },
 
     // Granular search and filter tags
     tags: {
